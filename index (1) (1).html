@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>WebXR ARCore Instan (0 Detik) + Zoom + Reset Titik Merah</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #000; font-family: sans-serif; color: #fff; touch-action: none; }
+    
+    #video {
+      position: fixed; top: 0; left: 0;
+      width: 100vw; height: 100vh;
+      object-fit: cover; z-index: 1;
+    }
+
+    #threeContainer {
+      position: fixed; top: 0; left: 0;
+      width: 100vw; height: 100vh;
+      z-index: 2; pointer-events: none;
+    }
+
+    #xrOverlay {
+      position: fixed; top: 0; left: 0;
+      width: 100vw; height: 100vh;
+      z-index: 10; pointer-events: auto;
+    }
+
+    #reticleContainer {
+      position: fixed; top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      width: 180px; height: 55px;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+
+    .dots-row {
+      width: 100%; display: flex;
+      justify-content: space-between; align-items: center;
+    }
+
+    .red-dot {
+      width: 16px; height: 16px;
+      background: #ff1744;
+      border: 2px solid #fff;
+      border-radius: 50%;
+      box-shadow: 0 0 12px rgba(255, 23, 68, 0.95);
+    }
+
+    .guide-line {
+      flex-grow: 1; height: 2px;
+      border-top: 2px dashed rgba(255, 255, 255, 0.8);
+      margin: 0 4px;
+    }
+
+    #reticleLabel {
+      margin-top: 6px;
+      background: rgba(211, 47, 47, 0.88);
+      padding: 2px 8px; border-radius: 4px;
+      font-size: 11px; font-weight: bold;
+    }
+
+    #infoPanel {
+      position: fixed; top: 12px; left: 12px; right: 12px;
+      background: rgba(15, 15, 15, 0.84);
+      padding: 10px 12px; border-radius: 8px;
+      font-size: 11.5px; line-height: 1.5;
+      border: 1px solid rgba(255,255,255,0.18);
+      backdrop-filter: blur(4px);
+      pointer-events: none;
+    }
+
+    .acc-good { color: #4caf50; font-weight: bold; }
+    .acc-fast { color: #ffca28; font-weight: bold; }
+    .dim-tag { color: #4fc3f7; font-weight: bold; }
+    .zoom-tag { color: #ffeb3b; font-weight: bold; }
+
+    #ui {
+      position: fixed; bottom: 16px; left: 50%;
+      transform: translateX(-50%);
+      display: flex; gap: 6px;
+      flex-wrap: wrap; justify-content: center;
+      width: 96%; max-width: 600px;
+      pointer-events: auto;
+    }
+
+    button, .file-label {
+      background: rgba(20, 20, 20, 0.92);
+      color: #fff; border: 1px solid #555;
+      padding: 9px 11px; border-radius: 8px;
+      font-size: 11.5px; font-weight: bold;
+      cursor: pointer; backdrop-filter: blur(4px);
+    }
+
+    #btnXR { background: #1565c0; border-color: #42a5f5; }
+    #btnStart { background: #2e7d32; border-color: #66bb6a; }
+    #btnPlace { background: #d32f2f; border-color: #ff5252; }
+    #btnReset { background: #ef6c00; border-color: #ffa726; }
+    #btnUnit { background: #00695c; border-color: #26a69a; }
+    button:active, .file-label:active { opacity: 0.7; }
+    input[type="file"] { display: none; }
+  </style>
+</head>
+<body>
+
+  <video id="video" autoplay playsinline muted poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>
+  <div id="threeContainer"></div>
+
+  <div id="xrOverlay">
+    <div id="infoPanel">
+      <div id="statusText">Pilih <b>Mulai AR Instan (360°)</b> atau <b>Kamera Biasa / VR</b>.</div>
+      <div id="dimText">Dimensi: <span class="dim-tag">1000 × 1000 × 1000 mm</span> | Zoom: <span class="zoom-tag" id="zoomLabel">100% (1:1)</span></div>
+      <div id="userCoord">Lokasi: Siap mendeteksi cepat...</div>
+    </div>
+
+    <div id="reticleContainer">
+      <div class="dots-row">
+        <div class="red-dot"></div>
+        <div class="guide-line"></div>
+        <div class="red-dot"></div>
+      </div>
+      <div id="reticleLabel">Rentang: 500 mm (50 cm)</div>
+    </div>
+
+    <div id="ui">
+      <button id="btnXR">Mulai AR Instan (360°)</button>
+      <button id="btnStart">Kamera Biasa / VR</button>
+      <button id="btnPlace" style="display:none;">Kunci Posisi</button>
+      <button id="btnReset" style="display:none;">Reset ke Titik Merah</button>
+      <button id="btnCalibrate" style="display:none;">Set Jarak Titik (mm)</button>
+      <button id="btnUnit">Unit: MM (÷1000)</button>
+      <button id="btnRotate" style="display:none;">Putar +45°</button>
+      <button id="btnVR">VR: OFF</button>
+      <label class="file-label">
+        Muat .STL / .GLB
+        <input type="file" id="fileInput" accept=".stl,.glb,.gltf">
+      </label>
+    </div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+    import { StereoEffect } from 'three/addons/effects/StereoEffect.js';
+    import { DeviceOrientationControls } from 'three/addons/controls/DeviceOrientationControls.js';
+
+    const video = document.getElementById('video');
+    const xrOverlay = document.getElementById('xrOverlay');
+    const statusText = document.getElementById('statusText');
+    const dimText = document.getElementById('dimText');
+    const userCoordEl = document.getElementById('userCoord');
+    const reticleLabel = document.getElementById('reticleLabel');
+    const reticleContainer = document.getElementById('reticleContainer');
+
+    const btnXR = document.getElementById('btnXR');
+    const btnStart = document.getElementById('btnStart');
+    const btnPlace = document.getElementById('btnPlace');
+    const btnReset = document.getElementById('btnReset');
+    const btnCalibrate = document.getElementById('btnCalibrate');
+    const btnUnit = document.getElementById('btnUnit');
+    const btnRotate = document.getElementById('btnRotate');
+    const btnVR = document.getElementById('btnVR');
+    const fileInput = document.getElementById('fileInput');
+
+    let isVR = false;
+    let isLocked = false;
+    let isXRMode = false;
+    let controls = null;
+    let isLoadedModel = false;
+
+    let zoomFactor = 1.0;
+    let baseDimensionsMM = { w: 1000, d: 1000, h: 1000 };
+
+    let xrSession = null;
+    let hitTestSource = null;
+    let hitTestSourceRequested = false;
+    let surfaceFound = false;
+
+    let dotSpanMM = 500;
+    let unitDivisor = 1000;
+    const EYE_HEIGHT_M = 1.50;
+
+    let currentLat = null, currentLon = null, currentAcc = null;
+
+    const container = document.getElementById('threeContainer');
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.05, 1000);
+    camera.position.set(0, EYE_HEIGHT_M, 0);
+
+    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.xr.enabled = true;
+    container.appendChild(renderer.domElement);
+
+    const stereoEffect = new StereoEffect(renderer);
+    stereoEffect.setSize(window.innerWidth, window.innerHeight);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.95));
+    const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.4);
+    dirLight1.position.set(5, 12, 8);
+    scene.add(dirLight1);
+    const dirLight2 = new THREE.DirectionalLight(0xdbeafe, 0.8);
+    dirLight2.position.set(-6, 5, -8);
+    scene.add(dirLight2);
+
+    const gridHelper = new THREE.GridHelper(6, 6, 0xff1744, 0xffffff);
+    gridHelper.material.opacity = 0.35;
+    gridHelper.material.transparent = true;
+
+    const modelGroup = new THREE.Group();
+    modelGroup.add(gridHelper);
+    scene.add(modelGroup);
+
+    const xrReticle = new THREE.Mesh(
+      new THREE.RingGeometry(0.18, 0.22, 32).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x00e676 })
+    );
+    xrReticle.matrixAutoUpdate = false;
+    xrReticle.visible = false;
+    scene.add(xrReticle);
+
+    function createRealScaleDefault() {
+      const group = new THREE.Group();
+      const geo = new THREE.BoxGeometry(1.0, 1.0, 1.0);
+      const mat = new THREE.MeshStandardMaterial({ color: 0xe0e0e0, transparent: true, opacity: 0.88 });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.y = 0.5;
+
+      const edges = new THREE.EdgesGeometry(geo);
+      const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0xff1744 }));
+      line.position.y = 0.5;
+
+      group.add(mesh, line);
+      return group;
+    }
+
+    let currentModel = createRealScaleDefault();
+    modelGroup.add(currentModel);
+
+    function applyScaleAndAlignFloor() {
+      if (isLoadedModel) {
+        currentModel.scale.setScalar(1 / unitDivisor);
+        currentModel.updateMatrixWorld(true);
+
+        const box = new THREE.Box3().setFromObject(currentModel);
+        const center = box.getCenter(new THREE.Vector3());
+
+        currentModel.position.x -= center.x;
+        currentModel.position.z -= center.z;
+        currentModel.position.y -= box.min.y;
+
+        const size = box.getSize(new THREE.Vector3());
+        baseDimensionsMM = {
+          w: Math.round(size.x * 1000),
+          d: Math.round(size.z * 1000),
+          h: Math.round(size.y * 1000)
+        };
+      } else {
+        baseDimensionsMM = { w: 1000, d: 1000, h: 1000 };
+      }
+
+      modelGroup.scale.setScalar(zoomFactor);
+      updateDimensionDisplay();
+    }
+
+    function updateDimensionDisplay() {
+      const curW = Math.round(baseDimensionsMM.w * zoomFactor);
+      const curD = Math.round(baseDimensionsMM.d * zoomFactor);
+      const curH = Math.round(baseDimensionsMM.h * zoomFactor);
+      const pct = Math.round(zoomFactor * 100);
+      const scaleTag = pct === 100 ? '100% (1:1)' : `${pct}%`;
+
+      dimText.innerHTML = `Dimensi: <span class="dim-tag">${curW} × ${curD} × ${curH} mm</span> | Zoom: <span class="zoom-tag">${scaleTag}</span>`;
+    }
+
+    let initialPinchDist = 0;
+    let initialZoomFactor = 1.0;
+
+    xrOverlay.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 2) {
+        initialPinchDist = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY
+        );
+        initialZoomFactor = zoomFactor;
+      }
+    }, { passive: true });
+
+    xrOverlay.addEventListener('touchmove', (e) => {
+      if (e.touches.length === 2 && initialPinchDist > 0) {
+        const currentDist = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY
+        );
+        const ratio = currentDist / initialPinchDist;
+        zoomFactor = Math.max(0.1, Math.min(10.0, initialZoomFactor * ratio));
+        modelGroup.scale.setScalar(zoomFactor);
+        updateDimensionDisplay();
+      }
+    }, { passive: true });
+
+    xrOverlay.addEventListener('touchend', () => {
+      initialPinchDist = 0;
+    }, { passive: true });
+
+    btnReset.addEventListener('click', () => {
+      isLocked = false;
+      surfaceFound = false;
+      zoomFactor = 1.0;
+      modelGroup.scale.setScalar(1.0);
+      modelGroup.rotation.set(0, 0, 0);
+
+      btnPlace.textContent = 'Kunci Posisi';
+      btnPlace.style.background = '#d32f2f';
+      reticleContainer.style.opacity = '1';
+
+      updateDimensionDisplay();
+      statusText.innerHTML = '<b>Reset!</b> Objek kembali di tengah 2 titik merah (Skala 1:1).';
+    });
+
+    const gltfLoader = new GLTFLoader();
+    const stlLoader = new STLLoader();
+
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      const ext = file.name.split('.').pop().toLowerCase();
+
+      statusText.innerHTML = `Memuat <b>${file.name}</b>...`;
+
+      if (ext === 'stl') {
+        stlLoader.load(url, (geometry) => {
+          modelGroup.remove(currentModel);
+          geometry.rotateX(-Math.PI / 2);
+          geometry.computeVertexNormals();
+
+          const material = new THREE.MeshStandardMaterial({
+            color: 0xdce4ec,
+            roughness: 0.45,
+            metalness: 0.15
+          });
+
+          currentModel = new THREE.Mesh(geometry, material);
+          isLoadedModel = true;
+          modelGroup.add(currentModel);
+          applyScaleAndAlignFloor();
+          statusText.innerHTML = `STL <b>${file.name}</b> siap! Silakan kelilingi atau cubit untuk zoom.`;
+        });
+      } else {
+        gltfLoader.load(url, (gltf) => {
+          modelGroup.remove(currentModel);
+          currentModel = gltf.scene;
+          isLoadedModel = true;
+          modelGroup.add(currentModel);
+          applyScaleAndAlignFloor();
+          statusText.innerHTML = `Model <b>${file.name}</b> siap! Silakan kelilingi atau cubit untuk zoom.`;
+        });
+      }
+    });
+
+    btnUnit.addEventListener('click', () => {
+      if (unitDivisor === 1000) {
+        unitDivisor = 1;
+        btnUnit.textContent = 'Unit: Meter (×1)';
+      } else {
+        unitDivisor = 1000;
+        btnUnit.textContent = 'Unit: MM (÷1000)';
+      }
+      applyScaleAndAlignFloor();
+    });
+
+    btnRotate.addEventListener('click', () => {
+      modelGroup.rotation.y += Math.PI / 4;
+    });
+
+    function startFastGPSTracking() {
+      if (!('geolocation' in navigator)) return;
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (currentLat === null) {
+            currentLat = pos.coords.latitude;
+            currentLon = pos.coords.longitude;
+            currentAcc = pos.coords.accuracy;
+            userCoordEl.innerHTML = `Lokasi Cepat: ${currentLat.toFixed(6)}, ${currentLon.toFixed(6)} (<span class="acc-fast">±${currentAcc.toFixed(0)}m</span>)`;
+          }
+        },
+        null,
+        { enableHighAccuracy: false, maximumAge: 60000, timeout: 3000 }
+      );
+
+      navigator.geolocation.watchPosition(
+        (pos) => {
+          currentLat = pos.coords.latitude;
+          currentLon = pos.coords.longitude;
+          currentAcc = pos.coords.accuracy;
+          const accClass = currentAcc <= 12 ? 'acc-good' : 'acc-fast';
+          userCoordEl.innerHTML = `GPS Satelit: ${currentLat.toFixed(6)}, ${currentLon.toFixed(6)} (<span class="${accClass}">±${currentAcc.toFixed(1)}m</span>)`;
+        },
+        null,
+        { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+      );
+    }
+
+    function showActiveControls() {
+      btnXR.style.display = 'none';
+      btnStart.style.display = 'none';
+      btnPlace.style.display = 'inline-block';
+      btnReset.style.display = 'inline-block';
+      btnRotate.style.display = 'inline-block';
+    }
+
+    function placeInstantInFrontOfXRCamera(xrCamera) {
+      const camPos = new THREE.Vector3();
+      const camQuat = new THREE.Quaternion();
+      xrCamera.getWorldPosition(camPos);
+      xrCamera.getWorldQuaternion(camQuat);
+
+      const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camQuat);
+      forward.y = 0;
+      if (forward.lengthSq() < 0.001) forward.set(0, 0, -1);
+      forward.normalize();
+
+      const distM = getCalibratedDistanceMeters();
+      modelGroup.position.set(
+        camPos.x + forward.x * distM,
+        camPos.y - 1.35,
+        camPos.z + forward.z * distM
+      );
+    }
+
+    btnXR.addEventListener('click', async () => {
+      if (!navigator.xr) {
+        alert('Browser tidak mendukung WebXR ARCore. Gunakan Google Chrome Android atau pilih "Kamera Biasa / VR".');
+        return;
+      }
+
+      try {
+        const supported = await navigator.xr.isSessionSupported('immersive-ar');
+        if (!supported) {
+          alert('Perangkat belum mendukung ARCore. Silakan gunakan tombol "Kamera Biasa / VR".');
+          return;
+        }
+
+        xrSession = await navigator.xr.requestSession('immersive-ar', {
+          optionalFeatures: ['hit-test', 'dom-overlay'],
+          domOverlay: { root: xrOverlay }
+        });
+
+        renderer.xr.setReferenceSpaceType('local');
+        await renderer.xr.setSession(xrSession);
+
+        isXRMode = true;
+        video.style.display = 'none';
+        showActiveControls();
+        startFastGPSTracking();
+        statusText.innerHTML = '<b>AR Instan Aktif!</b> Objek langsung muncul. Tekan <b>Kunci Posisi</b> untuk mengelilinginya.';
+
+        xrSession.addEventListener('end', () => {
+          isXRMode = false;
+          hitTestSourceRequested = false;
+          hitTestSource = null;
+          location.reload();
+        });
+      } catch (err) {
+        alert('Gagal memulai ARCore: ' + err.message);
+      }
+    });
+
+    btnStart.addEventListener('click', async () => {
+      if (window.location.protocol === 'file:') {
+        alert('Kamera diblokir karena dibuka dari file://. Buka melalui tautan HTTPS (GitHub Pages / Netlify).');
+        return;
+      }
+
+      try {
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' } },
+            audio: false
+          });
+        } catch (e) {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+
+        video.srcObject = stream;
+        video.setAttribute('playsinline', true);
+        await video.play();
+
+        if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+          await DeviceOrientationEvent.requestPermission();
+        }
+        controls = new DeviceOrientationControls(camera);
+        startFastGPSTracking();
+
+        showActiveControls();
+        btnCalibrate.style.display = 'inline-block';
+        statusText.innerHTML = 'Kamera aktif! Cubit 2 jari untuk zoom, tekan <b>Kunci Posisi</b> untuk menahan.';
+      } catch (err) {
+        alert('Gagal membuka kamera: ' + err.name + ' - ' + err.message);
+      }
+    });
+
+    btnCalibrate.addEventListener('click', () => {
+      const val = prompt('Masukkan jarak fisik antara 2 titik merah di lantai (dalam mm):', dotSpanMM);
+      const parsed = parseFloat(val);
+      if (!isNaN(parsed) && parsed >= 50 && parsed <= 50000) {
+        dotSpanMM = parsed;
+        reticleLabel.textContent = `Rentang: ${dotSpanMM} mm (${(dotSpanMM / 10).toFixed(1)} cm)`;
+      }
+    });
+
+    function getCalibratedDistanceMeters() {
+      const reticleWidthPx = 180;
+      const screenWidthPx = window.innerWidth;
+      const fovRad = THREE.MathUtils.degToRad(camera.fov);
+      const hFovRad = 2 * Math.atan(Math.tan(fovRad / 2) * camera.aspect);
+      const dotSpanMeters = dotSpanMM / 1000;
+      const fractionOfScreen = reticleWidthPx / screenWidthPx;
+      const distanceMeters = (dotSpanMeters / 2) / (fractionOfScreen * Math.tan(hFovRad / 2));
+      return Math.max(0.5, Math.min(distanceMeters, 50));
+    }
+
+    btnPlace.addEventListener('click', () => {
+      isLocked = !isLocked;
+      if (isLocked) {
+        btnPlace.textContent = 'Lepas Kunci';
+        btnPlace.style.background = '#2e7d32';
+        reticleContainer.style.opacity = '0.15';
+        xrReticle.visible = false;
+        statusText.innerHTML = '<b>Terkunci!</b> Silakan berjalan mengelilingi objek 360°.';
+      } else {
+        btnPlace.textContent = 'Kunci Posisi';
+        btnPlace.style.background = '#d32f2f';
+        reticleContainer.style.opacity = '1';
+        statusText.innerHTML = 'Objek mengikuti arah 2 titik merah kembali.';
+      }
+    });
+
+    btnVR.addEventListener('click', () => {
+      if (isXRMode) {
+        alert('Mode VR Split-Screen hanya tersedia pada mode "Kamera Biasa / VR".');
+        return;
+      }
+      isVR = !isVR;
+      btnVR.textContent = isVR ? 'VR: ON' : 'VR: OFF';
+      if (!isVR) renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    renderer.setAnimationLoop((timestamp, frame) => {
+      if (isXRMode && frame) {
+        const referenceSpace = renderer.xr.getReferenceSpace();
+        const session = renderer.xr.getSession();
+
+        if (!hitTestSourceRequested && session.requestHitTestSource) {
+          session.requestReferenceSpace('viewer').then((viewerSpace) => {
+            session.requestHitTestSource({ space: viewerSpace }).then((source) => {
+              hitTestSource = source;
+            }).catch(() => {});
+          }).catch(() => {});
+          hitTestSourceRequested = true;
+        }
+
+        if (!isLocked) {
+          let hitApplied = false;
+          if (hitTestSource) {
+            const hitTestResults = frame.getHitTestResults(hitTestSource);
+            if (hitTestResults.length > 0) {
+              const hit = hitTestResults[0];
+              const pose = hit.getPose(referenceSpace);
+              if (pose) {
+                xrReticle.visible = true;
+                xrReticle.matrix.fromArray(pose.transform.matrix);
+                modelGroup.position.setFromMatrixPosition(xrReticle.matrix);
+                hitApplied = true;
+                if (!surfaceFound) {
+                  surfaceFound = true;
+                  statusText.innerHTML = '<b>Lantai Terdeteksi!</b> Tekan <b>Kunci Posisi</b> untuk mengelilingi objek.';
+                }
+              }
+            }
+          }
+
+          if (!hitApplied) {
+            xrReticle.visible = false;
+            const xrCam = renderer.xr.getCamera();
+            placeInstantInFrontOfXRCamera(xrCam);
+          }
+        }
+        renderer.render(scene, camera);
+      } else {
+        if (controls) controls.update();
+        if (!isLocked) {
+          const distM = getCalibratedDistanceMeters();
+          const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+          dir.y = 0;
+          dir.normalize();
+
+          const targetPos = new THREE.Vector3(
+            camera.position.x + dir.x * distM,
+            0,
+            camera.position.z + dir.z * distM
+          );
+          modelGroup.position.copy(targetPos);
+        }
+
+        if (isVR) {
+          stereoEffect.render(scene, camera);
+        } else {
+          renderer.render(scene, camera);
+        }
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      stereoEffect.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
